@@ -1,6 +1,6 @@
 # Duniya Daily — YouTube Shorts Automation
 
-Fully automated, faceless, voiceless YouTube Shorts channel for **Duniya Daily**.
+Fully automated, faceless, voiceless YouTube Shorts channel for **Duniya Daily**: [@theduniyadaily-f2w](https://www.youtube.com/@theduniyadaily-f2w).
 
 ## How it works
 

@@ -44,6 +44,7 @@ if YT_PRIVACY not in ("private", "unlisted", "public"):
     YT_PRIVACY = "public"
 SET_PRIVATE_VIDEO_ID = (os.getenv("SET_PRIVATE_VIDEO_ID") or "").strip()
 
+YT_HANDLE = "@theduniyadaily-f2w"  # YouTube channel handle
 IG_REPO = "Ritesh30588/duniya-daily"
 IG_FEEDS_URL = f"https://raw.githubusercontent.com/{IG_REPO}/main/feeds.txt"
 FALLBACK_FEEDS = [
@@ -1125,6 +1126,7 @@ def main():
         f"Full story: {news['link']}\n"
         f"Source: {news['source']}\n"
         f"{credit_line}\n"
+        f"Subscribe on YouTube: https://www.youtube.com/{YT_HANDLE}\n"
         f"Follow us on Instagram: @theduniyadaily\n\n"
         f"{ai['hashtags']}"
     )
