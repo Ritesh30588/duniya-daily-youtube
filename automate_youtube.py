@@ -15,6 +15,8 @@ No face. No personal voice. Fully automated.
 import os
 import io
 import re
+import sys
+import math
 import json
 import html as html_lib
 import random
@@ -84,6 +86,75 @@ def _meta(page, name):
     return html_lib.unescape(m.group(1)).strip() if m else ""
 
 
+def _extract_article_media(page):
+    """Pull article body text, photos and video flag from a news article page (BBC + generic)."""
+    content, images, has_video = "", [], False
+    paragraphs, img_models = [], []
+
+    def walk(o):
+        if isinstance(o, dict):
+            t, md = o.get("type"), o.get("model")
+            if t == "paragraph" and isinstance(md, dict) and md.get("text"):
+                paragraphs.append(str(md["text"]).strip())
+            if t == "rawImage" and isinstance(md, dict) and md.get("locator"):
+                img_models.append(md)
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    m = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', page, re.S)
+    if m:
+        try:
+            walk(json.loads(m.group(1)))
+        except Exception as ex:
+            print(f"[article] next-data parse failed: {ex}")
+
+    bad = re.compile(r"(?i)^(copyright|watch:|more on this story|read about|follow bbc|sign up|getty images|image source|image caption)")
+    seen = []
+    for p in paragraphs:
+        p = re.sub(r"\s+", " ", p).strip()
+        if len(p) < 45 or bad.search(p) or p in seen:
+            continue
+        seen.append(p)
+    content = "\n".join(seen)[:4000]
+
+    for md in img_models:
+        loc = str(md.get("locator", "")).strip()
+        if not loc or "images/ic/" in loc:
+            continue  # skip video thumbnails
+        if loc.startswith("http"):
+            images.append(loc.replace("$widthxn", "1024xn"))
+        elif loc.startswith("ichef.bbci.co.uk"):
+            images.append("https://" + loc.replace("$widthxn", "1024xn"))
+        else:
+            origin = md.get("originCode") or "cpsprodpb"
+            images.append(f"https://ichef.bbci.co.uk/news/1024/{origin}/{loc.lstrip('/')}")
+    images = list(dict.fromkeys(images))
+
+    has_video = bool(re.search(r"urn:bbc:pips:pid:", page)) or bool(
+        re.search(r'"@type"\s*:\s*"VideoObject"|property="og:video', page)
+    )
+
+    if not content:
+        ps = re.findall(r"<p[^>]*>(.*?)</p>", page, re.S | re.I)
+        generic = []
+        for p in ps:
+            t = html_lib.unescape(re.sub(r"<[^>]+>", " ", p))
+            t = re.sub(r"\s+", " ", t).strip()
+            if len(t) >= 60 and t not in generic:
+                generic.append(t)
+        content = "\n".join(generic)[:4000]
+
+    if not images:
+        og = _meta(page, "og:image") or _meta(page, "twitter:image")
+        if og:
+            images = [og]
+
+    return content, images[:5], has_video
+
+
 def fetch_story_from_url(url):
     r = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
     r.raise_for_status()
@@ -92,9 +163,14 @@ def fetch_story_from_url(url):
     if not title:
         m = re.search(r"<title>(.*?)</title>", page, re.S | re.I)
         title = html_lib.unescape(m.group(1)).strip() if m else "News story"
+    content, images, has_video = _extract_article_media(page)
+    summary = _meta(page, "og:description") or _meta(page, "description")
     return {
         "title": title,
-        "summary": _meta(page, "og:description") or _meta(page, "description"),
+        "summary": summary,
+        "content": content,
+        "images": images,
+        "has_video": has_video,
         "link": url,
         "image": _meta(page, "og:image"),
         "source": STORY_SOURCE or url.split("/")[2].replace("www.", ""),
@@ -164,27 +240,32 @@ def groq_generate(news):
         "Authorization": f"Bearer {GROQ_API_KEY}",
         "Content-Type": "application/json",
     }
+    article_text = (news.get("content") or news.get("summary") or "")[:3000]
     prompt = f"""
-You are a YouTube Shorts scriptwriter for an Indian news channel called "Duniya Daily".
+You are a YouTube Shorts scriptwriter for "Duniya Daily", an Indian news channel.
 
 News title: {news['title']}
 Summary: {news['summary']}
 Source: {news['source']}
 Category: {news.get('category', 'news')}
 
-Write a 45-second YouTube Short script in Hinglish (Hindi + English mix, Roman script).
+Article text:
+{article_text}
+
+Write a 40-second YouTube Short voiceover script in Hinglish (Hindi + English mix, Roman script) based strictly on the article above.
 Requirements:
 - First 3 seconds: a strong hook.
-- Middle: explain the news simply and tell why it matters for India.
+- Middle: explain the key facts simply - what happened, who is involved, important numbers/details from the article.
+- Do NOT invent facts. Do NOT force an India angle unless the article itself mentions India or it is clearly relevant.
 - Last 4 seconds: CTA to subscribe "Duniya Daily".
-- Total words: max 115. Short, punchy sentences.
+- Total words: max 105. Short, punchy sentences.
 
 Return ONLY valid JSON (no markdown, no code fences):
 {{
   "script": "full voiceover script here",
   "headline": "short punchy English headline, max 55 chars; wrap the 1-2 key words or numbers in square brackets like [this]",
   "caption": "2-3 line YouTube description in Hinglish",
-  "hashtags": "#Shorts #TechNews #AINews #IndiaNews #DuniyaDaily",
+  "hashtags": "#Shorts #News #WorldNews #IndiaNews #DuniyaDaily",
   "video_keywords": "2-4 English words for generic stock footage matching this story"
 }}
 """
@@ -516,7 +597,11 @@ def _headline_words(text):
         hl = part.startswith("[") and part.endswith("]")
         clean = re.sub(r"[\[\]]", "", part).strip()
         for w in clean.split():
-            words.append((w, hl))
+            if words and re.fullmatch(r"[.,:;!?%)\]}]+", w):
+                prev_w, prev_hl = words[-1]
+                words[-1] = (prev_w + w, prev_hl)
+            else:
+                words.append((w, hl))
     return words or [("News Update", False)]
 
 
@@ -623,14 +708,14 @@ def create_title_card(headline, image_bytes=None, out="bg.jpg", source="", categ
     return out
 
 
-def create_overlay(headline, out="overlay.png", source="", category=""):
-    """Transparent PNG overlay (headline + badge + brand) for stock-video background."""
+def create_overlay(headline, out="overlay.png", source="", category="", headline_y=None, max_lines=5):
+    """Transparent PNG overlay (headline + badge + brand) for video/photo background."""
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
     big = _font(74)
-    lines = _wrap_words(draw, _headline_words(headline), big, W - 150)[:5]
-    _draw_headline(draw, lines, big, H // 2, 96, bg_fill=(0, 0, 0, 170))
+    lines = _wrap_words(draw, _headline_words(headline), big, W - 150)[:max_lines]
+    _draw_headline(draw, lines, big, H // 2 if headline_y is None else headline_y, 96, bg_fill=(0, 0, 0, 170))
     _draw_branding(draw, source, category)
 
     img.save(out)
@@ -638,6 +723,190 @@ def create_overlay(headline, out="overlay.png", source="", category=""):
 
 
 # ---------------- 7. FFMPEG VIDEO ----------------
+def media_duration(path):
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", path],
+            capture_output=True, text=True, timeout=30,
+        )
+        return float((r.stdout or "0").strip())
+    except Exception:
+        return 0.0
+
+
+def download_source_video(url, out="source.mp4"):
+    """Download the article's embedded video via yt-dlp (returns None on failure)."""
+    try:
+        cmd = [
+            sys.executable, "-m", "yt_dlp",
+            "--no-warnings", "--no-playlist",
+            "-f", "bv*[height<=720]+ba/b[height<=720]/b",
+            "--merge-output-format", "mp4",
+            "-o", out, url,
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if res.returncode != 0:
+            tail = (res.stderr or res.stdout or "").strip().splitlines()[-3:]
+            print("[video] yt-dlp failed:", " | ".join(tail)[:300])
+            return None
+        if os.path.exists(out) and is_valid_video(out):
+            return out
+    except Exception as ex:
+        print(f"[video] source video error: {ex}")
+    return None
+
+
+def download_article_photos(urls, limit=4):
+    """Download article photos as local jpg files."""
+    paths = []
+    for i, url in enumerate((urls or [])[:limit], 1):
+        data = download_image(url)
+        if not data:
+            continue
+        try:
+            Image.open(io.BytesIO(data)).verify()
+        except Exception:
+            continue
+        p = f"article_photo_{i}.jpg"
+        with open(p, "wb") as f:
+            f.write(data)
+        paths.append(p)
+    return paths
+
+
+def _render_image_scene(photo_path, overlay_path, duration, out):
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-loop", "1", "-framerate", "30", "-t", f"{duration:.3f}", "-i", photo_path,
+        "-loop", "1", "-framerate", "30", "-t", f"{duration:.3f}", "-i", overlay_path,
+        "-filter_complex",
+        "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+        "zoompan=z='min(1+0.0007*on,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        "d=1:s=1080x1920:fps=30,eq=brightness=-0.10[bg];"
+        "[1:v]format=rgba,fade=t=in:st=0:d=0.4:alpha=1[ov];"
+        "[bg][ov]overlay=0:0:shortest=1[v]",
+        "-map", "[v]", "-t", f"{duration:.3f}", "-r", "30", "-an",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        out,
+    ]
+    subprocess.run(cmd, check=True)
+    return out
+
+
+def _render_landscape_video_scene(video_path, start, overlay_top_path, duration, out):
+    """Landscape news clip as a sharp 16:9 card over a blurred copy, headline on top."""
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-stream_loop", "-1", "-ss", f"{start:.2f}", "-t", f"{duration:.3f}", "-i", video_path,
+        "-loop", "1", "-framerate", "30", "-t", f"{duration:.3f}", "-i", overlay_top_path,
+        "-filter_complex",
+        "[0:v]split=2[a][b];"
+        "[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+        "boxblur=20:3,eq=brightness=-0.30:saturation=0.9[bg];"
+        "[b]scale=1080:-2[fg];"
+        "[bg][fg]overlay=0:690[card];"
+        "[1:v]format=rgba,fade=t=in:st=0:d=0.4:alpha=1[ov];"
+        "[card][ov]overlay=0:0:shortest=1[v]",
+        "-map", "[v]", "-t", f"{duration:.3f}", "-r", "30", "-an",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        out,
+    ]
+    subprocess.run(cmd, check=True)
+    return out
+
+
+def _render_portrait_video_scene(video_path, start, overlay_path, duration, out):
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-stream_loop", "-1", "-ss", f"{start:.2f}", "-t", f"{duration:.3f}", "-i", video_path,
+        "-loop", "1", "-framerate", "30", "-t", f"{duration:.3f}", "-i", overlay_path,
+        "-filter_complex",
+        "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+        "eq=brightness=-0.10:saturation=1.05[bg];"
+        "[1:v]format=rgba,fade=t=in:st=0:d=0.4:alpha=1[ov];"
+        "[bg][ov]overlay=0:0:shortest=1[v]",
+        "-map", "[v]", "-t", f"{duration:.3f}", "-r", "30", "-an",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        out,
+    ]
+    subprocess.run(cmd, check=True)
+    return out
+
+
+def make_video_from_article_media(video_path, photo_paths, overlay_center, overlay_top, audio_path, out="short.mp4"):
+    """Build a multi-scene Short from the article's own video + photos, with the voiceover."""
+    voice_dur = media_duration(audio_path) or 45.0
+    total = max(6.0, min(voice_dur + 0.4, 58.0))
+    scene_d = 5.0
+    n = max(1, int(math.ceil((total - 0.01) / scene_d)))
+
+    video_dur = 0.0
+    landscape_video = False
+    if video_path and os.path.exists(video_path) and is_valid_video(video_path):
+        video_dur = media_duration(video_path) or 0.0
+        if video_dur >= 1.0:
+            try:
+                probe = subprocess.run(
+                    ["ffprobe", "-v", "error", "-select_streams", "v:0",
+                     "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", video_path],
+                    capture_output=True, text=True, timeout=20,
+                )
+                w_str, h_str = (probe.stdout or "1280x720").strip().split("x")[:2]
+                landscape_video = int(w_str) >= int(h_str)
+            except Exception:
+                landscape_video = True
+        else:
+            video_path = None
+
+    scenes = []
+    if video_path:
+        vi, pi = 0, 0
+        for i in range(n):
+            if i % 2 == 0 or not photo_paths:
+                start = 0.0
+                if video_dur > scene_d + 0.5:
+                    start = (vi * 9.0) % max(0.1, video_dur - scene_d - 0.1)
+                scenes.append(("video", video_path, start))
+                vi += 1
+            else:
+                scenes.append(("photo", photo_paths[pi % len(photo_paths)], 0.0))
+                pi += 1
+    else:
+        for i in range(n):
+            scenes.append(("photo", photo_paths[i % len(photo_paths)], 0.0))
+
+    seg_files = []
+    for i, (kind, path, start) in enumerate(scenes):
+        d = min(scene_d, total - i * scene_d)
+        if d <= 0.2:
+            break
+        seg = f"seg_{i:02d}.mp4"
+        if kind == "video":
+            if landscape_video:
+                _render_landscape_video_scene(path, start, overlay_top, d, seg)
+            else:
+                _render_portrait_video_scene(path, start, overlay_center, d, seg)
+        else:
+            _render_image_scene(path, overlay_center, d, seg)
+        print(f"[render] scene {i + 1}/{len(scenes)} ({kind}, {d:.1f}s)")
+        seg_files.append(seg)
+
+    with open("segments.txt", "w", encoding="utf-8") as f:
+        for s in seg_files:
+            f.write(f"file '{os.path.abspath(s)}'\n")
+
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "concat", "-safe", "0", "-i", "segments.txt",
+        "-i", audio_path,
+        "-map", "0:v", "-map", "1:a",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+        "-t", f"{total:.3f}", "-shortest",
+        out,
+    ]
+    subprocess.run(cmd, check=True)
+    return out
 def make_video(image_path, audio_path, out="short.mp4"):
     """Slow Ken Burns zoom on the title card, with the voiceover."""
     cmd = [
@@ -745,11 +1014,26 @@ def main():
         print(f"✅ Video is now private: https://youtu.be/{SET_PRIVATE_VIDEO_ID}")
         return
 
-    news = fetch_story_from_url(STORY_URL) if STORY_URL else fetch_news()
+    if STORY_URL:
+        news = fetch_story_from_url(STORY_URL)
+    else:
+        news = fetch_news()
+        if news and news.get("link"):
+            try:
+                extra = fetch_story_from_url(news["link"])
+                news["content"] = extra.get("content", "")
+                news["images"] = extra.get("images", [])
+                news["has_video"] = extra.get("has_video", False)
+                if not news.get("image") and extra.get("image"):
+                    news["image"] = extra["image"]
+            except Exception as ex:
+                print(f"[article] enrich failed: {ex}")
     if not news:
         print("❌ No news found.")
         return
     print(f"📰 News: {news['title']}")
+    if news.get("content"):
+        print(f"[article] text loaded: {len(news['content'])} chars")
 
     ai = groq_generate(news)
     print(f"✍️  Headline: {ai['headline']}")
@@ -761,25 +1045,53 @@ def main():
     video_path = None
     category = news.get("category", "")
 
-    # Try stock B-roll video first (copyright-safe); fallback to article photo card
-    clips = fetch_stock_clips(ai.get("video_keywords") or news["title"], category)
-    used_clip = None
-    for cand in clips:
-        if download_file(cand["url"], "clip.mp4") and is_valid_video("clip.mp4"):
-            used_clip = cand
-            break
-        print(f"[stock] unusable clip, trying next: {cand['url'][:90]}")
+    # A) Best: build the Short from the article's own video + photos
+    article_video = None
+    photo_paths = []
+    if news.get("has_video") and news.get("link"):
+        print("📥 Downloading video from the article...")
+        article_video = download_source_video(news["link"], "source.mp4")
+        if article_video:
+            print(f"[video] article video ready ({media_duration(article_video):.1f}s)")
+    if news.get("images"):
+        photo_paths = download_article_photos(news["images"], limit=4)
+        print(f"[photos] downloaded {len(photo_paths)} article photo(s)")
 
-    if used_clip:
-        print(f"🎞️  Using stock clip: {used_clip['credit']}")
-        create_overlay(ai["headline"], "overlay.png", source=news["source"], category=category)
-        print("🎬 Rendering video with stock clip...")
-        make_video_from_clip("clip.mp4", "overlay.png", "voice.mp3", "short.mp4")
-        credit_line = f"{used_clip['credit']} | Article photo: {news['source']}"
+    if article_video or photo_paths:
+        print("🎬 Rendering video from article video/photos...")
+        create_overlay(ai["headline"], "overlay_center.png", source=news["source"], category=category)
+        create_overlay(
+            ai["headline"], "overlay_top.png", source=news["source"],
+            category=category, headline_y=430, max_lines=4,
+        )
+        make_video_from_article_media(
+            article_video, photo_paths, "overlay_center.png", "overlay_top.png",
+            "voice.mp3", "short.mp4",
+        )
+        credit_line = f"Video/Photos: {news['source']}"
         video_path = "short.mp4"
 
+    # B) Fallback: keyless stock B-roll video
     if not video_path:
-        print("🖼️  No stock video found, using article photo title card...")
+        clips = fetch_stock_clips(ai.get("video_keywords") or news["title"], category)
+        used_clip = None
+        for cand in clips:
+            if download_file(cand["url"], "clip.mp4") and is_valid_video("clip.mp4"):
+                used_clip = cand
+                break
+            print(f"[stock] unusable clip, trying next: {cand['url'][:90]}")
+
+        if used_clip:
+            print(f"🎞️  Using stock clip: {used_clip['credit']}")
+            create_overlay(ai["headline"], "overlay.png", source=news["source"], category=category)
+            print("🎬 Rendering video with stock clip...")
+            make_video_from_clip("clip.mp4", "overlay.png", "voice.mp3", "short.mp4")
+            credit_line = f"{used_clip['credit']} | Article photo: {news['source']}"
+            video_path = "short.mp4"
+
+    # C) Last resort: article photo title card
+    if not video_path:
+        print("🖼️  No article video/photos or stock clip, using article photo title card...")
         img_bytes = download_image(news.get("image", ""))
         create_title_card(ai["headline"], img_bytes, "bg.jpg", source=news["source"], category=category)
         print("🎬 Rendering video...")

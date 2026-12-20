@@ -2,3 +2,4 @@ feedparser
 requests
 edge-tts
 Pillow
+yt-dlp
