@@ -43,6 +43,7 @@ YT_PRIVACY = (os.getenv("YT_PRIVACY") or "public").strip().lower()
 if YT_PRIVACY not in ("private", "unlisted", "public"):
     YT_PRIVACY = "public"
 SET_PRIVATE_VIDEO_ID = (os.getenv("SET_PRIVATE_VIDEO_ID") or "").strip()
+DRY_RUN = (os.getenv("DRY_RUN") or "").strip().lower() in ("1", "true", "yes")
 
 IG_REPO = "Ritesh30588/duniya-daily"
 IG_FEEDS_URL = f"https://raw.githubusercontent.com/{IG_REPO}/main/feeds.txt"
@@ -1116,10 +1117,6 @@ def main():
         print("🎬 Rendering video...")
         make_video("bg.jpg", "voice.mp3", "short.mp4")
 
-    print("🔑 Getting YouTube access token...")
-    token = get_youtube_access_token()
-
-    print(f"📤 Uploading to YouTube (privacy={YT_PRIVACY})...")
     desc = (
         f"{ai['caption']}\n\n"
         f"Full story: {news['link']}\n"
@@ -1130,6 +1127,20 @@ def main():
     )
     plain_headline = re.sub(r"[\[\]]", "", ai["headline"]).strip()
     title = f"{plain_headline} #Shorts"
+
+    if DRY_RUN:
+        os.makedirs("dry-run", exist_ok=True)
+        with open("dry-run/metadata.txt", "w", encoding="utf-8") as f:
+            f.write(f"TITLE: {title}\n\nDESCRIPTION:\n{desc}\n\nSCRIPT:\n{ai['script']}\n")
+        subprocess.run(["cp", "short.mp4", "dry-run/short.mp4"], check=True)
+        print(f"🧪 Dry run: nothing uploaded. Title: {title}")
+        print(f"[dry-run] script: {ai['script']}")
+        return
+
+    print("🔑 Getting YouTube access token...")
+    token = get_youtube_access_token()
+
+    print(f"📤 Uploading to YouTube (privacy={YT_PRIVACY})...")
     vid_id = upload_youtube(token, "short.mp4", title, desc, ai["hashtags"], privacy=YT_PRIVACY)
 
     print(f"✅ Uploaded successfully ({YT_PRIVACY})! https://youtu.be/{vid_id}")
