@@ -241,6 +241,22 @@ def fetch_news():
 
 
 # ---------------- 3. GROQ: SCRIPT + HEADLINE ----------------
+# Labels the model sometimes leaves in the script ("First 3 seconds:", "बीच:") would be read aloud.
+_LABEL = re.compile(
+    r"(?i)(?:^|(?<=[\s.!?।\"'”’]))(?:"
+    r"(?:first|last|next|final)\s+\d+\s*(?:-\s*\d+\s*)?(?:sec(?:ond)?s?|s)|hook|intro|middle|body|ending|outro|cta|call to action|voice\s*over|script"
+    r"|पहले\s*\d*\s*सेकंड(?:्स)?|आखिरी\s*\d*\s*सेकंड(?:्स)?|अंतिम\s*\d*\s*सेकंड(?:्स)?|बीच|हुक|सीटीए|मिडिल"
+    r")\s*(?:\([^)]*\))?\s*[:：\-–]\s*"
+)
+
+
+def _clean_spoken(text):
+    text = _LABEL.sub(" ", text or "")
+    text = re.sub(r"[\"“”‘’*_#\[\]]", "", text)
+    text = re.sub(r"(?<!\w)'|'(?!\w)", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def groq_generate(news):
     headers = {
         "Authorization": f"Bearer {GROQ_API_KEY}",
@@ -265,6 +281,7 @@ Requirements:
 - Do NOT invent facts. Do NOT force an India angle unless the article itself mentions India or it is clearly relevant.
 - Last 4 seconds: CTA to subscribe "Duniya Daily".
 - Total words: max 105. Short, punchy sentences.
+- Write it exactly as it will be spoken, like a friendly anchor talking to a friend. NO section labels (no "Hook:", "First 3 seconds:", "Middle:", "CTA:"), no quotes, no stage directions.
 
 Return ONLY valid JSON (no markdown, no code fences):
 {{
@@ -326,7 +343,8 @@ Return ONLY valid JSON (no markdown, no code fences):
         data.setdefault("caption", news["summary"][:200])
         data.setdefault("hashtags", "#Shorts #TechNews #AINews #IndiaNews #DuniyaDaily")
         data.setdefault("video_keywords", "news")
-        tts = (data.get("tts_script") or "").strip()
+        data["script"] = _clean_spoken(data["script"])
+        tts = _clean_spoken(data.get("tts_script") or "")
         if not re.search(r"[\u0900-\u097F]", tts):
             tts = data["script"]  # model skipped Devanagari: read the Roman script instead
         data["tts_script"] = tts
