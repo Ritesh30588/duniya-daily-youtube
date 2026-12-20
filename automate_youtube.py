@@ -3,9 +3,11 @@ Duniya Daily - YouTube Shorts Automation
 RSS (same feeds as Instagram) -> Groq (script) -> Edge-TTS (voice) -> Pillow + FFmpeg -> YouTube upload
 
 Optional:
-  STORY_URL    - build the Short from this exact article URL (one-off / consistent with Instagram post)
-  STORY_SOURCE - credit name for STORY_URL (e.g. BBC)
-  YT_PRIVACY   - private (default) / unlisted / public
+  STORY_URL      - build the Short from this exact article URL (sent by the Instagram pipeline)
+  STORY_TITLE    - headline/title for STORY_URL (fallback if the article page can't be fetched)
+  STORY_SOURCE   - credit name for STORY_URL (e.g. BBC)
+  STORY_CATEGORY - category badge for STORY_URL (e.g. world, tech, ai, india, markets)
+  YT_PRIVACY     - public (default) / unlisted / private
   VOICE, VOICE_RATE, VOICE_PITCH - Edge-TTS voice tuning
   SET_PRIVATE_VIDEO_ID - just make this existing video private, then exit
 
@@ -34,10 +36,12 @@ YT_CLIENT_ID = os.getenv("YT_CLIENT_ID")
 YT_CLIENT_SECRET = os.getenv("YT_CLIENT_SECRET")
 YT_REFRESH_TOKEN = os.getenv("YT_REFRESH_TOKEN")
 STORY_URL = (os.getenv("STORY_URL") or "").strip()
+STORY_TITLE = (os.getenv("STORY_TITLE") or "").strip()
 STORY_SOURCE = (os.getenv("STORY_SOURCE") or "").strip()
-YT_PRIVACY = (os.getenv("YT_PRIVACY") or "private").strip().lower()
+STORY_CATEGORY = (os.getenv("STORY_CATEGORY") or "").strip().lower()
+YT_PRIVACY = (os.getenv("YT_PRIVACY") or "public").strip().lower()
 if YT_PRIVACY not in ("private", "unlisted", "public"):
-    YT_PRIVACY = "private"
+    YT_PRIVACY = "public"
 SET_PRIVATE_VIDEO_ID = (os.getenv("SET_PRIVATE_VIDEO_ID") or "").strip()
 
 IG_REPO = "Ritesh30588/duniya-daily"
@@ -1015,7 +1019,22 @@ def main():
         return
 
     if STORY_URL:
-        news = fetch_story_from_url(STORY_URL)
+        try:
+            news = fetch_story_from_url(STORY_URL)
+        except Exception as ex:
+            if not STORY_TITLE:
+                raise
+            print(f"[article] page fetch failed ({ex}); using supplied title/source only")
+            host = re.sub(r"^https?://(www\.)?", "", STORY_URL).split("/")[0]
+            news = {
+                "title": STORY_TITLE, "summary": "", "content": "", "images": [],
+                "has_video": False, "link": STORY_URL, "image": "",
+                "source": STORY_SOURCE or host, "category": STORY_CATEGORY or "world",
+            }
+        if STORY_SOURCE:
+            news["source"] = STORY_SOURCE
+        if STORY_CATEGORY:
+            news["category"] = STORY_CATEGORY
     else:
         news = fetch_news()
         if news and news.get("link"):
