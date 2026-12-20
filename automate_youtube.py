@@ -114,7 +114,7 @@ Return ONLY valid JSON (no markdown, no code fences):
 }}
 """
     payload = {
-        "model": "llama-3.1-8b-instant",
+        "model": "openai/gpt-oss-20b",
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.7,
         "response_format": {"type": "json_object"},
