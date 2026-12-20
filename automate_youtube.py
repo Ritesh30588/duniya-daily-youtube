@@ -43,6 +43,9 @@ YT_PRIVACY = (os.getenv("YT_PRIVACY") or "public").strip().lower()
 if YT_PRIVACY not in ("private", "unlisted", "public"):
     YT_PRIVACY = "public"
 SET_PRIVATE_VIDEO_ID = (os.getenv("SET_PRIVATE_VIDEO_ID") or "").strip()
+HEADLINE_OVERRIDE = (os.getenv("HEADLINE_OVERRIDE") or "").strip()
+SCRIPT_OVERRIDE = (os.getenv("SCRIPT_OVERRIDE") or "").strip()
+CAPTION_OVERRIDE = (os.getenv("CAPTION_OVERRIDE") or "").strip()
 DRY_RUN = (os.getenv("DRY_RUN") or "").strip().lower() in ("1", "true", "yes")
 
 IG_REPO = "Ritesh30588/duniya-daily"
@@ -1055,7 +1058,21 @@ def main():
     if news.get("content"):
         print(f"[article] text loaded: {len(news['content'])} chars")
 
-    ai = groq_generate(news)
+    if SCRIPT_OVERRIDE and HEADLINE_OVERRIDE:
+        print("[script] using the supplied headline and script (Groq skipped)")
+        ai = {
+            "script": SCRIPT_OVERRIDE,
+            "headline": HEADLINE_OVERRIDE,
+            "caption": CAPTION_OVERRIDE or news.get("summary", "")[:300],
+            "hashtags": "#Shorts #News #WorldNews #IndiaNews #DuniyaDaily",
+            "video_keywords": news["title"],
+        }
+    else:
+        ai = groq_generate(news)
+        if HEADLINE_OVERRIDE:
+            ai["headline"] = HEADLINE_OVERRIDE
+        if CAPTION_OVERRIDE:
+            ai["caption"] = CAPTION_OVERRIDE
     print(f"✍️  Headline: {ai['headline']}")
 
     print("🎙️  Generating voiceover...")
