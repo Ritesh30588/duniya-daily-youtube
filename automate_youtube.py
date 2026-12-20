@@ -113,25 +113,28 @@ Return ONLY valid JSON (no markdown, no code fences):
   "hashtags": "#Shorts #TechNews #AINews #IndiaNews #DuniyaDaily"
 }}
 """
-    payload = {
+        payload = {
         "model": "openai/gpt-oss-20b",
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.7,
         "response_format": {"type": "json_object"},
     }
+
     r = requests.post(
         "https://api.groq.com/openai/v1/chat/completions",
         headers=headers,
         json=payload,
         timeout=60,
     )
-        if not r.ok:
+
+    if not r.ok:
         print("GROQ STATUS:", r.status_code)
         print("GROQ ERROR:", r.text)
         raise Exception("Groq API request failed")
 
     content = r.json()["choices"][0]["message"]["content"]
     content = content.replace("```json", "").replace("```", "").strip()
+
     start = content.find("{")
     end = content.rfind("}") + 1
     data = json.loads(content[start:end])
