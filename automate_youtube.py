@@ -125,7 +125,10 @@ Return ONLY valid JSON (no markdown, no code fences):
         json=payload,
         timeout=60,
     )
-    r.raise_for_status()
+    if not r.ok:
+    print("GROQ STATUS:", r.status_code)
+    print("GROQ ERROR:", r.text)
+    raise Exception("Groq API request failed")
     content = r.json()["choices"][0]["message"]["content"]
     content = content.replace("```json", "").replace("```", "").strip()
     start = content.find("{")
