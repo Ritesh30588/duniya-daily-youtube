@@ -263,7 +263,7 @@ Requirements:
 Return ONLY valid JSON (no markdown, no code fences):
 {{
   "script": "full voiceover script here",
-  "headline": "short punchy English headline, max 55 chars; wrap the 1-2 key words or numbers in square brackets like [this]",
+  "headline": "short punchy English headline, max 55 chars, correct spelling, wrap the 1-2 key words or numbers in square brackets like [this]",
   "caption": "2-3 line YouTube description in Hinglish",
   "hashtags": "#Shorts #News #WorldNews #IndiaNews #DuniyaDaily",
   "video_keywords": "2-4 English words for generic stock footage matching this story"
