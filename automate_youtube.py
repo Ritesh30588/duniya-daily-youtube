@@ -56,9 +56,9 @@ FALLBACK_FEEDS = [
     ("world", "https://feeds.bbci.co.uk/news/world/rss.xml"),
 ]
 
-VOICE = (os.getenv("VOICE") or "hi-IN-MadhurNeural").strip()  # Free Edge-TTS Hindi male voice
+VOICE = (os.getenv("VOICE") or "en-IN-NeerjaNeural").strip()  # Free Edge-TTS Indian-English female voice (picked by ear)
 VOICE_RATE = (os.getenv("VOICE_RATE") or "+6%").strip()        # natural talking speed (+18% sounded rushed/robotic)
-VOICE_PITCH = (os.getenv("VOICE_PITCH") or "-2Hz").strip()     # slightly deeper = warmer, more human
+VOICE_PITCH = (os.getenv("VOICE_PITCH") or "+0Hz").strip()     # Neerja sounds best at her natural pitch
 DRY_RUN = (os.getenv("DRY_RUN") or "").strip().lower() in ("1", "true", "yes", "on")
 FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
@@ -1169,7 +1169,10 @@ def main():
     print(f"✍️  Headline: {ai['headline']}")
 
     print("🎙️  Generating voiceover...")
-    make_voice(ai.get("tts_script") or ai["script"], "voice.mp3")
+    # Hindi / multilingual voices read the Devanagari script best; en-IN voices (Neerja, Prabhat) read Roman Hinglish.
+    use_devanagari = VOICE.lower().startswith("hi-") or "multilingual" in VOICE.lower()
+    spoken = (ai.get("tts_script") if use_devanagari else None) or ai["script"]
+    make_voice(spoken, "voice.mp3")
 
     credit_line = f"Photo: {news['source']}"
     video_path = None

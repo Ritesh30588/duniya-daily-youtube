@@ -36,7 +36,7 @@ on:
       voice:
         description: "Edge-TTS voice (e.g. hi-IN-MadhurNeural, en-IN-PrabhatNeural, en-IN-NeerjaNeural)"
         required: false
-        default: "hi-IN-MadhurNeural"
+        default: "en-IN-NeerjaNeural"
       voice_rate:
         description: "Voice speed (e.g. +6% natural, +12% faster, +0% slower)"
         required: false
@@ -44,7 +44,7 @@ on:
       voice_pitch:
         description: "Voice pitch (e.g. -2Hz warmer, +0Hz neutral, +4Hz brighter)"
         required: false
-        default: "-2Hz"
+        default: "+0Hz"
       dry_run:
         description: "Dry run: build voice + video and attach them to the run, but do NOT upload to YouTube"
         type: boolean
