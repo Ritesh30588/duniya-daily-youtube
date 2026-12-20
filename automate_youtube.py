@@ -5,7 +5,9 @@ RSS (same feeds as Instagram) -> Groq (script) -> Edge-TTS (voice) -> Pillow + F
 Optional:
   STORY_URL    - build the Short from this exact article URL (one-off / consistent with Instagram post)
   STORY_SOURCE - credit name for STORY_URL (e.g. BBC)
-  PIXABAY_API_KEY / PEXELS_API_KEY - stock B-roll video clips (copyright-safe)
+  YT_PRIVACY   - private (default) / unlisted / public
+  VOICE, VOICE_RATE, VOICE_PITCH - Edge-TTS voice tuning
+  SET_PRIVATE_VIDEO_ID - just make this existing video private, then exit
 
 No face. No personal voice. Fully automated.
 """
@@ -29,10 +31,12 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 YT_CLIENT_ID = os.getenv("YT_CLIENT_ID")
 YT_CLIENT_SECRET = os.getenv("YT_CLIENT_SECRET")
 YT_REFRESH_TOKEN = os.getenv("YT_REFRESH_TOKEN")
-PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY")
-PEXELS_API_KEY = os.getenv("PEXELS_API_KEY")
-STORY_URL = os.getenv("STORY_URL", "").strip()
-STORY_SOURCE = os.getenv("STORY_SOURCE", "").strip()
+STORY_URL = (os.getenv("STORY_URL") or "").strip()
+STORY_SOURCE = (os.getenv("STORY_SOURCE") or "").strip()
+YT_PRIVACY = (os.getenv("YT_PRIVACY") or "private").strip().lower()
+if YT_PRIVACY not in ("private", "unlisted", "public"):
+    YT_PRIVACY = "private"
+SET_PRIVATE_VIDEO_ID = (os.getenv("SET_PRIVATE_VIDEO_ID") or "").strip()
 
 IG_REPO = "Ritesh30588/duniya-daily"
 IG_FEEDS_URL = f"https://raw.githubusercontent.com/{IG_REPO}/main/feeds.txt"
@@ -45,7 +49,9 @@ FALLBACK_FEEDS = [
     ("world", "https://feeds.bbci.co.uk/news/world/rss.xml"),
 ]
 
-VOICE = "hi-IN-MadhurNeural"  # Free Edge-TTS Hindi male voice
+VOICE = (os.getenv("VOICE") or "hi-IN-MadhurNeural").strip()  # Free Edge-TTS Hindi male voice
+VOICE_RATE = (os.getenv("VOICE_RATE") or "+18%").strip()       # faster, less draggy
+VOICE_PITCH = (os.getenv("VOICE_PITCH") or "+5Hz").strip()     # slightly brighter pitch
 FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 W, H = 1080, 1920  # Vertical Shorts size
@@ -166,17 +172,17 @@ Summary: {news['summary']}
 Source: {news['source']}
 Category: {news.get('category', 'news')}
 
-Write a 55-second YouTube Short script in Hinglish (Hindi + English mix, Roman script).
+Write a 45-second YouTube Short script in Hinglish (Hindi + English mix, Roman script).
 Requirements:
 - First 3 seconds: a strong hook.
 - Middle: explain the news simply and tell why it matters for India.
-- Last 5 seconds: CTA to subscribe "Duniya Daily".
-- Total words: max 130.
+- Last 4 seconds: CTA to subscribe "Duniya Daily".
+- Total words: max 115. Short, punchy sentences.
 
 Return ONLY valid JSON (no markdown, no code fences):
 {{
   "script": "full voiceover script here",
-  "headline": "short punchy headline in English, max 55 characters",
+  "headline": "short punchy English headline, max 55 chars; wrap the 1-2 key words or numbers in square brackets like [this]",
   "caption": "2-3 line YouTube description in Hinglish",
   "hashtags": "#Shorts #TechNews #AINews #IndiaNews #DuniyaDaily",
   "video_keywords": "2-4 English words for generic stock footage matching this story"
@@ -239,92 +245,193 @@ Return ONLY valid JSON (no markdown, no code fences):
 
 # ---------------- 4. EDGE-TTS VOICE ----------------
 async def _tts(script, path):
-    communicate = edge_tts.Communicate(script, VOICE)
+    communicate = edge_tts.Communicate(script, VOICE, rate=VOICE_RATE, pitch=VOICE_PITCH)
     await communicate.save(path)
 
 
 def make_voice(script, path="voice.mp3"):
+    print(f"[tts] voice={VOICE} rate={VOICE_RATE} pitch={VOICE_PITCH}")
     asyncio.run(_tts(script, path))
     return path
 
 
-# ---------------- 5. STOCK VIDEO (Pixabay / Pexels) ----------------
-def pixabay_video(query):
-    if not PIXABAY_API_KEY:
-        return None
-    try:
-        r = requests.get(
-            "https://pixabay.com/api/videos/",
-            params={
-                "key": PIXABAY_API_KEY,
-                "q": query[:100],
-                "video_type": "film",
-                "per_page": 20,
-                "safesearch": "true",
-            },
-            timeout=30,
-        )
-        r.raise_for_status()
-        hits = r.json().get("hits", [])
-        random.shuffle(hits)
-        for h in hits:
-            vids = h.get("videos", {})
-            cand = vids.get("large") or vids.get("medium") or vids.get("small")
-            if cand and cand.get("url"):
-                return {
-                    "url": cand["url"],
-                    "credit": f"Video: {h.get('user', 'Pixabay')} via Pixabay",
-                }
-    except Exception as ex:
-        print(f"[pixabay] {ex}")
-    return None
+# ---------------- 5. STOCK VIDEO (keyless: Pexels / Coverr / Mixkit / Pixabay) ----------------
+UA_BROWSER = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+)
+STOPWORDS = {
+    "the", "a", "an", "and", "or", "of", "in", "on", "at", "to", "for", "from",
+    "with", "by", "as", "is", "are", "was", "were", "be", "been", "it", "its",
+    "this", "that", "these", "those", "after", "over", "under", "into", "amid",
+    "new", "news", "says", "said", "will", "could", "would", "may", "might",
+    "about", "against", "before", "during", "between", "more", "most", "than",
+}
 
 
-def pexels_video(query):
-    if not PEXELS_API_KEY:
-        return None
-    try:
-        r = requests.get(
-            "https://api.pexels.com/videos/search",
-            params={
-                "query": query,
-                "orientation": "portrait",
-                "per_page": 20,
-                "size": "medium",
-            },
-            headers={"Authorization": PEXELS_API_KEY},
-            timeout=30,
-        )
-        r.raise_for_status()
-        vids = r.json().get("videos", [])
-        random.shuffle(vids)
-        for v in vids:
-            files = [
-                f for f in v.get("video_files", [])
-                if f.get("file_type") == "video/mp4" and (f.get("width") or 0) >= 720
-            ]
-            if files:
-                files.sort(key=lambda f: abs((f.get("width") or 0) - 1080))
-                return {
-                    "url": files[0]["link"],
-                    "credit": f"Video: {v.get('user', {}).get('name', 'Pexels')} via Pexels",
-                }
-    except Exception as ex:
-        print(f"[pexels] {ex}")
-    return None
+def _clean_words(text):
+    words = re.findall(r"[a-zA-Z]{3,}", (text or "").lower())
+    return [w for w in words if w not in STOPWORDS]
 
 
-def fetch_stock_clip(query):
-    return pixabay_video(query) or pexels_video(query)
+def _get_html(url, timeout=25, retries=1):
+    for _ in range(retries + 1):
+        try:
+            r = requests.get(
+                url,
+                timeout=timeout,
+                headers={
+                    "User-Agent": UA_BROWSER,
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+            )
+            if r.status_code == 200:
+                return r.text
+            print(f"[stock] {url.split('?')[0]} -> HTTP {r.status_code}")
+        except Exception as ex:
+            print(f"[stock] {url.split('?')[0]} error: {ex}")
+    return ""
+
+
+def pexels_scrape(query):
+    """Pexels search page (no API key). Prefers portrait 1080x1920 clips."""
+    url = f"https://www.pexels.com/search/videos/{requests.utils.quote(query)}/?orientation=portrait"
+    html = _get_html(url)
+    if not html:
+        return []
+    urls = list(dict.fromkeys(re.findall(
+        r'https://videos\.pexels\.com/video-files/\d+/[^"\'\s\\]+\.mp4', html
+    )))
+
+    def score(u):
+        name = u.rsplit("/", 1)[-1]
+        if "_1080_1920_" in name:
+            return 6
+        if "_720_1280_" in name:
+            return 5
+        if "_1920_1080_" in name:
+            return 4
+        if "_1280_720_" in name:
+            return 3
+        if "_uhd_" in name or "_sd_" in name or "_tiny" in name:
+            return 0
+        return 2
+
+    by_id = {}
+    for u in urls:
+        m = re.search(r"/video-files/(\d+)/", u)
+        if not m:
+            continue
+        vid, s = m.group(1), score(u)
+        if s <= 0:
+            continue
+        if vid not in by_id or s > by_id[vid][0]:
+            by_id[vid] = (s, u)
+
+    ordered = []
+    for s in sorted({x[0] for x in by_id.values()}, reverse=True):
+        group = [u for sc, u in by_id.values() if sc == s]
+        random.shuffle(group)
+        ordered.extend(group)
+    return [{"url": u, "credit": "Video via Pexels"} for u in ordered[:8]]
+
+
+def coverr_scrape(query):
+    """Coverr search page (no API key)."""
+    url = f"https://coverr.co/s?q={requests.utils.quote(query)}"
+    html = _get_html(url)
+    if not html:
+        return []
+    slugs = list(dict.fromkeys(re.findall(
+        r'https://cdn\.coverr\.co/videos/([^/"\']+)/(?:1080p|720p)\.mp4', html
+    )))
+    slugs = [
+        s for s in slugs
+        if not re.search(r"(paywall|banner-whatsapp|walking-to-the-mountain)", s)
+    ]
+    random.shuffle(slugs)
+    return [
+        {"url": f"https://cdn.coverr.co/videos/{s}/1080p.mp4", "credit": "Video via Coverr"}
+        for s in slugs[:8]
+    ]
+
+
+def mixkit_scrape(query):
+    """Mixkit tag page (no API key, free license)."""
+    slug = "-".join(_clean_words(query)) or "news"
+    html = _get_html(f"https://mixkit.co/free-stock-video/{slug}/")
+    if not html:
+        return []
+    urls = list(dict.fromkeys(re.findall(
+        r'https://assets\.mixkit\.co/videos/\d+/\d+-(?:1080|720)\.mp4', html
+    )))
+    best = {}
+    for u in urls:
+        m = re.search(r"/videos/(\d+)/", u)
+        if not m:
+            continue
+        vid, q = m.group(1), (1080 if "-1080.mp4" in u else 720)
+        if vid not in best or q > best[vid][0]:
+            best[vid] = (q, u)
+    urls = [u for _, u in sorted(best.values(), key=lambda x: -x[0])]
+    random.shuffle(urls)
+    return [{"url": u, "credit": "Video via Mixkit"} for u in urls[:6]]
+
+
+def pixabay_scrape(query):
+    """Pixabay search page (no API key). Uses the _medium.mp4 variant."""
+    url = f"https://pixabay.com/videos/search/{requests.utils.quote(query)}/"
+    html = _get_html(url)
+    if not html:
+        return []
+    tiny = list(dict.fromkeys(re.findall(
+        r'https://cdn\.pixabay\.com/video/[^"\'\s\\]+_tiny\.mp4', html
+    )))
+    random.shuffle(tiny)
+    return [
+        {"url": u.replace("_tiny.mp4", "_medium.mp4"), "credit": "Video via Pixabay"}
+        for u in tiny[:6]
+    ]
+
+
+STOCK_SOURCES = (pexels_scrape, coverr_scrape, mixkit_scrape, pixabay_scrape)
+
+
+def fetch_stock_clips(query, category=""):
+    """Return a list of candidate stock clips, trying the full query first, then simpler terms."""
+    terms = []
+    q = (query or "").strip()
+    if q:
+        terms.append(q)
+    for w in _clean_words(q):
+        if w not in terms:
+            terms.append(w)
+    for extra in (category, "news", "city"):
+        if extra and extra not in terms:
+            terms.append(extra)
+    terms = terms[:5]
+
+    for term in terms:
+        for source in STOCK_SOURCES:
+            try:
+                clips = source(term)
+            except Exception as ex:
+                print(f"[stock] {source.__name__}('{term}') error: {ex}")
+                clips = []
+            if clips:
+                print(f"[stock] {source.__name__}('{term}') -> {len(clips)} clip(s)")
+                return clips
+    return []
 
 
 def download_file(url, dest):
     if not url:
         return None
     try:
-        r = requests.get(url, timeout=120, headers={"User-Agent": "Mozilla/5.0"})
+        r = requests.get(url, timeout=120, headers={"User-Agent": UA_BROWSER})
         r.raise_for_status()
-        if len(r.content) < 50_000:
+        if len(r.content) < 100_000:
             return None
         with open(dest, "wb") as f:
             f.write(r.content)
@@ -332,6 +439,23 @@ def download_file(url, dest):
     except Exception as ex:
         print(f"[download] {ex}")
         return None
+
+
+def is_valid_video(path):
+    try:
+        r = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=codec_type,width,height",
+                "-of", "default=noprint_wrappers=1", path,
+            ],
+            capture_output=True, text=True, timeout=30,
+        )
+        out = r.stdout or ""
+        return r.returncode == 0 and "codec_type=video" in out and "width=" in out
+    except Exception as ex:
+        print(f"[ffprobe] {ex}")
+        return False
 
 
 # ---------------- 6. IMAGE / OVERLAY ----------------
@@ -363,123 +487,151 @@ def _gradient():
     return img
 
 
+FONT_CANDIDATES = [
+    FONT_BOLD,
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "C:/Windows/Fonts/arialbd.ttf",
+    "C:/Windows/Fonts/segoeuib.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+]
+
+
 def _font(size):
+    for path in FONT_CANDIDATES:
+        try:
+            return ImageFont.truetype(path, size)
+        except Exception:
+            continue
     try:
-        return ImageFont.truetype(FONT_BOLD, size)
+        return ImageFont.load_default(size=size)
     except Exception:
         return ImageFont.load_default()
 
 
-def _wrap(draw, text, font, max_w):
-    words = text.split()
-    lines, line = [], ""
-    for w in words:
-        test = (line + " " + w).strip()
-        if draw.textlength(test, font=font) <= max_w:
-            line = test
+def _headline_words(text):
+    """Split headline into (word, highlighted) pairs; [bracketed] words are highlighted amber."""
+    parts = re.split(r"(\[[^\]]+\])", text or "")
+    words = []
+    for part in parts:
+        hl = part.startswith("[") and part.endswith("]")
+        clean = re.sub(r"[\[\]]", "", part).strip()
+        for w in clean.split():
+            words.append((w, hl))
+    return words or [("News Update", False)]
+
+
+def _wrap_words(draw, words, font, max_w):
+    lines, current = [], []
+    for word, hl in words:
+        trial = " ".join(w for w, _ in (current + [(word, hl)]))
+        if current and draw.textlength(trial, font=font) > max_w:
+            lines.append(current)
+            current = [(word, hl)]
         else:
-            if line:
-                lines.append(line)
-            line = w
-    if line:
-        lines.append(line)
+            current.append((word, hl))
+    if current:
+        lines.append(current)
     return lines
 
 
-def create_title_card(headline, image_bytes=None, out="bg.jpg"):
-    if image_bytes:
-        try:
-            img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-            ratio = max(W / img.width, H / img.height)
-            img = img.resize((int(img.width * ratio), int(img.height * ratio)), Image.LANCZOS)
-            left = (img.width - W) // 2
-            top = (img.height - H) // 2
-            img = img.crop((left, top, left + W, top + H))
-            img = img.filter(ImageFilter.GaussianBlur(radius=4))
-        except Exception:
-            img = _gradient()
-    else:
-        img = _gradient()
-
-    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 150))
-    img = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
-    draw = ImageDraw.Draw(img)
-
-    big = _font(72)
-    small = _font(38)
-    brand_font = _font(46)
-
-    lines = _wrap(draw, headline, big, W - 140)[:5]
-
-    line_h = 92
+def _draw_headline(draw, lines, font, center_y, line_h, bg_fill=None, bg_pad=22, shadow=False):
     block_h = len(lines) * line_h
-    y = (H - block_h) // 2
-    for ln in lines:
-        tw = draw.textlength(ln, font=big)
-        x = (W - tw) // 2
-        draw.text((x + 4, y + 4), ln, font=big, fill=(0, 0, 0))
-        draw.text((x, y), ln, font=big, fill=(255, 255, 255))
+    y = center_y - block_h // 2
+    space = draw.textlength(" ", font=font)
+    for line in lines:
+        widths = [draw.textlength(w, font=font) for w, _ in line]
+        total = sum(widths) + space * (len(line) - 1)
+        x = (W - total) / 2
+        if bg_fill:
+            draw.rounded_rectangle(
+                [x - bg_pad, y - 8, x + total + bg_pad, y + line_h - 12],
+                radius=16, fill=bg_fill,
+            )
+        cx = x
+        for (word, hl), ww in zip(line, widths):
+            fill = (255, 200, 0, 255) if hl else (255, 255, 255, 255)
+            if shadow:
+                draw.text((cx + 3, y + 3), word, font=font, fill=(0, 0, 0, 200))
+            draw.text((cx, y), word, font=font, fill=fill)
+            cx += ww + space
         y += line_h
 
-    badge = "LIVE  \u2022  NEWS UPDATE"
-    bw = draw.textlength(badge, font=small)
+
+CATEGORY_LABELS = {
+    "tech": "TECH", "ai": "AI", "india": "INDIA", "markets": "MARKETS",
+    "world": "WORLD", "business": "BUSINESS", "news": "NEWS",
+}
+
+
+def _draw_branding(draw, source, category):
+    label = CATEGORY_LABELS.get((category or "").lower(), "NEWS")
+    badge = f"{label}  \u2022  NEWS UPDATE"
+    bf = _font(36)
+    bw = draw.textlength(badge, font=bf)
     draw.rounded_rectangle(
-        [(W - bw) // 2 - 30, 90, (W + bw) // 2 + 30, 160],
-        radius=18,
-        fill=(220, 30, 30),
+        [(W - bw) // 2 - 32, 96, (W + bw) // 2 + 32, 162],
+        radius=33, fill=(220, 30, 30, 240),
     )
-    draw.text(((W - bw) // 2, 105), badge, font=small, fill=(255, 255, 255))
+    draw.text(((W - bw) // 2, 110), badge, font=bf, fill=(255, 255, 255, 255))
+
+    if source:
+        sf = _font(28)
+        s_text = f"Source: {source}"
+        sw = draw.textlength(s_text, font=sf)
+        draw.text(((W - sw) // 2, H - 244), s_text, font=sf, fill=(235, 235, 235, 235))
 
     brand = "DUNIYA DAILY"
+    brand_font = _font(46)
     bw2 = draw.textlength(brand, font=brand_font)
-    draw.text(((W - bw2) // 2, H - 170), brand, font=brand_font, fill=(255, 200, 0))
+    draw.rounded_rectangle(
+        [(W - bw2) // 2 - 26, H - 196, (W + bw2) // 2 + 26, H - 112],
+        radius=18, fill=(0, 0, 0, 165),
+    )
+    draw.text(((W - bw2) // 2, H - 184), brand, font=brand_font, fill=(255, 200, 0, 255))
 
-    img.save(out, "JPEG", quality=90)
+
+def create_title_card(headline, image_bytes=None, out="bg.jpg", source="", category=""):
+    base = None
+    if image_bytes:
+        try:
+            pic = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+            ratio = max(W / pic.width, H / pic.height)
+            pic = pic.resize((int(pic.width * ratio), int(pic.height * ratio)), Image.LANCZOS)
+            left = (pic.width - W) // 2
+            top = (pic.height - H) // 2
+            pic = pic.crop((left, top, left + W, top + H))
+            base = pic.filter(ImageFilter.GaussianBlur(radius=6))
+        except Exception:
+            base = None
+    if base is None:
+        base = _gradient()
+
+    shade = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shade)
+    for y in range(H):
+        edge = abs(y - H / 2) / (H / 2)  # 0 center -> 1 top/bottom
+        sd.line([(0, y), (W, y)], fill=(4, 8, 26, int(110 + 95 * edge)))
+    img = Image.alpha_composite(base.convert("RGBA"), shade)
+    draw = ImageDraw.Draw(img)
+
+    big = _font(74)
+    lines = _wrap_words(draw, _headline_words(headline), big, W - 150)[:5]
+    _draw_headline(draw, lines, big, H // 2, 96, shadow=True)
+    _draw_branding(draw, source, category)
+
+    img.convert("RGB").save(out, "JPEG", quality=92)
     return out
 
 
-def create_overlay(headline, out="overlay.png"):
+def create_overlay(headline, out="overlay.png", source="", category=""):
     """Transparent PNG overlay (headline + badge + brand) for stock-video background."""
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    big = _font(72)
-    small = _font(38)
-    brand_font = _font(46)
-
-    lines = _wrap(draw, headline, big, W - 160)[:5]
-
-    line_h = 92
-    block_h = len(lines) * line_h
-    y = (H - block_h) // 2
-    for ln in lines:
-        tw = draw.textlength(ln, font=big)
-        x = (W - tw) // 2
-        draw.rounded_rectangle(
-            [x - 20, y - 8, x + tw + 20, y + 84],
-            radius=14,
-            fill=(0, 0, 0, 150),
-        )
-        draw.text((x, y), ln, font=big, fill=(255, 255, 255, 255))
-        y += line_h
-
-    badge = "LIVE  \u2022  NEWS UPDATE"
-    bw = draw.textlength(badge, font=small)
-    draw.rounded_rectangle(
-        [(W - bw) // 2 - 30, 90, (W + bw) // 2 + 30, 160],
-        radius=18,
-        fill=(220, 30, 30, 235),
-    )
-    draw.text(((W - bw) // 2, 105), badge, font=small, fill=(255, 255, 255, 255))
-
-    brand = "DUNIYA DAILY"
-    bw2 = draw.textlength(brand, font=brand_font)
-    draw.rounded_rectangle(
-        [(W - bw2) // 2 - 22, H - 192, (W + bw2) // 2 + 22, H - 108],
-        radius=16,
-        fill=(0, 0, 0, 150),
-    )
-    draw.text(((W - bw2) // 2, H - 180), brand, font=brand_font, fill=(255, 200, 0, 255))
+    big = _font(74)
+    lines = _wrap_words(draw, _headline_words(headline), big, W - 150)[:5]
+    _draw_headline(draw, lines, big, H // 2, 96, bg_fill=(0, 0, 0, 170))
+    _draw_branding(draw, source, category)
 
     img.save(out)
     return out
@@ -487,14 +639,19 @@ def create_overlay(headline, out="overlay.png"):
 
 # ---------------- 7. FFMPEG VIDEO ----------------
 def make_video(image_path, audio_path, out="short.mp4"):
+    """Slow Ken Burns zoom on the title card, with the voiceover."""
     cmd = [
         "ffmpeg", "-y",
         "-loop", "1", "-i", image_path,
         "-i", audio_path,
-        "-c:v", "libx264", "-tune", "stillimage",
+        "-filter_complex",
+        "[0:v]scale=1080:1920,zoompan=z='min(1+0.00045*on,1.14)':"
+        "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=1080x1920:fps=30,"
+        "format=yuv420p[v]",
+        "-map", "[v]", "-map", "1:a",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
         "-c:a", "aac", "-b:a", "128k",
-        "-pix_fmt", "yuv420p",
-        "-shortest", "-t", "58", "-r", "30",
+        "-shortest", "-t", "58",
         out,
     ]
     subprocess.run(cmd, check=True)
@@ -507,12 +664,15 @@ def make_video_from_clip(clip_path, overlay_path, audio_path, out="short.mp4"):
         "ffmpeg", "-y",
         "-stream_loop", "-1", "-i", clip_path,
         "-i", audio_path,
-        "-i", overlay_path,
+        "-loop", "1", "-framerate", "30", "-i", overlay_path,
         "-filter_complex",
+        "[2:v]format=rgba,fade=t=in:st=0:d=0.5:alpha=1[ov];"
         "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
-        "eq=brightness=-0.12:saturation=1.05[bg];[bg][2:v]overlay=0:0[v]",
+        "eq=brightness=-0.10:saturation=1.06[bg];"
+        "[bg][ov]overlay=0:0:eof_action=repeat[v]",
         "-map", "[v]", "-map", "1:a",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+        "-pix_fmt", "yuv420p", "-r", "30",
         "-c:a", "aac", "-b:a", "128k",
         "-t", "58", "-shortest",
         out,
@@ -521,8 +681,25 @@ def make_video_from_clip(clip_path, overlay_path, audio_path, out="short.mp4"):
     return out
 
 
+def set_video_privacy(access_token, video_id, privacy="private"):
+    r = requests.put(
+        "https://www.googleapis.com/youtube/v3/videos",
+        params={"part": "status"},
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+        },
+        json={"id": video_id, "status": {"privacyStatus": privacy}},
+        timeout=30,
+    )
+    if not r.ok:
+        print("YT PRIVACY ERROR:", r.status_code, r.text[:400])
+    r.raise_for_status()
+    return True
+
+
 # ---------------- 8. YOUTUBE UPLOAD ----------------
-def upload_youtube(access_token, video_path, title, description, tags):
+def upload_youtube(access_token, video_path, title, description, tags, privacy="private"):
     url = "https://youtube.googleapis.com/upload/youtube/v3/videos"
     params = {"part": "snippet,status"}
 
@@ -532,7 +709,7 @@ def upload_youtube(access_token, video_path, title, description, tags):
         "tags": [t.strip("#") for t in tags.split() if t.strip()][:15],
         "categoryId": "25",  # News & Politics
     }
-    status = {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
+    status = {"privacyStatus": privacy, "selfDeclaredMadeForKids": False}
     meta = json.dumps({"snippet": snippet, "status": status})
 
     boundary = "----DuniyaDailyBoundary"
@@ -561,6 +738,13 @@ def upload_youtube(access_token, video_path, title, description, tags):
 def main():
     print("🚀 Duniya Daily YouTube automation started")
 
+    if SET_PRIVATE_VIDEO_ID:
+        print(f"🔒 Setting video {SET_PRIVATE_VIDEO_ID} to private...")
+        token = get_youtube_access_token()
+        set_video_privacy(token, SET_PRIVATE_VIDEO_ID, "private")
+        print(f"✅ Video is now private: https://youtu.be/{SET_PRIVATE_VIDEO_ID}")
+        return
+
     news = fetch_story_from_url(STORY_URL) if STORY_URL else fetch_news()
     if not news:
         print("❌ No news found.")
@@ -575,28 +759,36 @@ def main():
 
     credit_line = f"Photo: {news['source']}"
     video_path = None
+    category = news.get("category", "")
 
     # Try stock B-roll video first (copyright-safe); fallback to article photo card
-    clip = fetch_stock_clip(ai.get("video_keywords") or "news")
-    if clip and download_file(clip["url"], "clip.mp4"):
-        print(f"🎞️  Using stock clip: {clip['credit']}")
-        create_overlay(ai["headline"], "overlay.png")
+    clips = fetch_stock_clips(ai.get("video_keywords") or news["title"], category)
+    used_clip = None
+    for cand in clips:
+        if download_file(cand["url"], "clip.mp4") and is_valid_video("clip.mp4"):
+            used_clip = cand
+            break
+        print(f"[stock] unusable clip, trying next: {cand['url'][:90]}")
+
+    if used_clip:
+        print(f"🎞️  Using stock clip: {used_clip['credit']}")
+        create_overlay(ai["headline"], "overlay.png", source=news["source"], category=category)
         print("🎬 Rendering video with stock clip...")
         make_video_from_clip("clip.mp4", "overlay.png", "voice.mp3", "short.mp4")
-        credit_line = f"{clip['credit']} | Article photo: {news['source']}"
+        credit_line = f"{used_clip['credit']} | Article photo: {news['source']}"
         video_path = "short.mp4"
 
     if not video_path:
-        print("🖼️  Preparing title card (no stock video key or fetch failed)...")
+        print("🖼️  No stock video found, using article photo title card...")
         img_bytes = download_image(news.get("image", ""))
-        create_title_card(ai["headline"], img_bytes, "bg.jpg")
+        create_title_card(ai["headline"], img_bytes, "bg.jpg", source=news["source"], category=category)
         print("🎬 Rendering video...")
         make_video("bg.jpg", "voice.mp3", "short.mp4")
 
     print("🔑 Getting YouTube access token...")
     token = get_youtube_access_token()
 
-    print("📤 Uploading to YouTube...")
+    print(f"📤 Uploading to YouTube (privacy={YT_PRIVACY})...")
     desc = (
         f"{ai['caption']}\n\n"
         f"Full story: {news['link']}\n"
@@ -605,10 +797,11 @@ def main():
         f"Follow us on Instagram: @theduniyadaily\n\n"
         f"{ai['hashtags']}"
     )
-    title = f"{ai['headline']} #Shorts"
-    vid_id = upload_youtube(token, "short.mp4", title, desc, ai["hashtags"])
+    plain_headline = re.sub(r"[\[\]]", "", ai["headline"]).strip()
+    title = f"{plain_headline} #Shorts"
+    vid_id = upload_youtube(token, "short.mp4", title, desc, ai["hashtags"], privacy=YT_PRIVACY)
 
-    print(f"✅ Uploaded successfully! https://youtu.be/{vid_id}")
+    print(f"✅ Uploaded successfully ({YT_PRIVACY})! https://youtu.be/{vid_id}")
 
 
 if __name__ == "__main__":

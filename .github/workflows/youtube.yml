@@ -15,6 +15,30 @@ on:
         description: "Optional: credit name for the story (e.g. BBC)"
         required: false
         default: ""
+      privacy:
+        description: "Upload privacy (keep private until you approve)"
+        type: choice
+        options:
+          - private
+          - unlisted
+          - public
+        default: private
+      make_private_video_id:
+        description: "Optional: just make this existing YouTube video ID private, then stop"
+        required: false
+        default: ""
+      voice:
+        description: "Edge-TTS voice (e.g. hi-IN-MadhurNeural, en-IN-PrabhatNeural, en-IN-NeerjaNeural)"
+        required: false
+        default: "hi-IN-MadhurNeural"
+      voice_rate:
+        description: "Voice speed (e.g. +18%, +25%, +10%)"
+        required: false
+        default: "+18%"
+      voice_pitch:
+        description: "Voice pitch (e.g. +5Hz, +10Hz, +0Hz)"
+        required: false
+        default: "+5Hz"
 
 jobs:
   post-short:
@@ -42,8 +66,11 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
-          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
-          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           STORY_URL: ${{ inputs.story_url }}
           STORY_SOURCE: ${{ inputs.story_source }}
+          YT_PRIVACY: ${{ inputs.privacy }}
+          SET_PRIVATE_VIDEO_ID: ${{ inputs.make_private_video_id }}
+          VOICE: ${{ inputs.voice }}
+          VOICE_RATE: ${{ inputs.voice_rate }}
+          VOICE_PITCH: ${{ inputs.voice_pitch }}
         run: python automate_youtube.py
