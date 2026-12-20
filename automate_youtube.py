@@ -56,9 +56,9 @@ FALLBACK_FEEDS = [
     ("world", "https://feeds.bbci.co.uk/news/world/rss.xml"),
 ]
 
-VOICE = (os.getenv("VOICE") or "hi-IN-MadhurNeural").strip()  # Free Edge-TTS Hindi male voice
+VOICE = (os.getenv("VOICE") or "en-IN-NeerjaNeural").strip()  # Free Edge-TTS Indian-English female voice (picked by ear)
 VOICE_RATE = (os.getenv("VOICE_RATE") or "+6%").strip()        # natural talking speed (+18% sounded rushed/robotic)
-VOICE_PITCH = (os.getenv("VOICE_PITCH") or "-2Hz").strip()     # slightly deeper = warmer, more human
+VOICE_PITCH = (os.getenv("VOICE_PITCH") or "+0Hz").strip()     # Neerja sounds best at her natural pitch
 DRY_RUN = (os.getenv("DRY_RUN") or "").strip().lower() in ("1", "true", "yes", "on")
 FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
@@ -276,6 +276,10 @@ Article text:
 
 Write a 40-second YouTube Short voiceover script in Hinglish (Hindi + English mix, Roman script) based strictly on the article above.
 Requirements:
+- LANGUAGE: real everyday Hinglish, the way young Indians talk. Mostly Hindi sentence structure and Hindi words (hai, ki, ke, mein, se, ab, kya, kyunki, matlab, log, paisa), with English only for common terms (bank, police, cyber, account, phone, launch). Roughly 60-70% Hindi words.
+  Good: "Bank of Maharashtra se 92 crore rupaye ki cyber chori ho gayi!"
+  Bad (too English): "A massive cyber hit! 92 crore stolen from Bank of Maharashtra."
+  Never write full English sentences. Do not start with "Hey guys".
 - First 3 seconds: a strong hook.
 - Middle: explain the key facts simply - what happened, who is involved, important numbers/details from the article.
 - Do NOT invent facts. Do NOT force an India angle unless the article itself mentions India or it is clearly relevant.
@@ -288,7 +292,7 @@ Return ONLY valid JSON (no markdown, no code fences):
   "script": "full voiceover script here",
   "tts_script": "the SAME script, word for word, written in Devanagari (Hindi script) so a Hindi voice reads it naturally. Write English words phonetically in Devanagari (e.g. Apple -> ऐपल, launch -> लॉन्च). Use commas and full stops (।) where a person would naturally pause. Keep numbers as digits.",
   "headline": "short punchy English headline, max 55 chars, correct spelling, wrap the 1-2 key words or numbers in square brackets like [this]",
-  "caption": "2-3 line YouTube description in Hinglish",
+  "caption": "2-3 line YouTube description in Hinglish (mostly Hindi words, Roman script)",
   "hashtags": "#Shorts #News #WorldNews #IndiaNews #DuniyaDaily",
   "video_keywords": "2-4 English words for generic stock footage matching this story"
 }}
@@ -1169,7 +1173,10 @@ def main():
     print(f"✍️  Headline: {ai['headline']}")
 
     print("🎙️  Generating voiceover...")
-    make_voice(ai.get("tts_script") or ai["script"], "voice.mp3")
+    # Hindi / multilingual voices read the Devanagari script best; en-IN voices (Neerja, Prabhat) read Roman Hinglish.
+    use_devanagari = VOICE.lower().startswith("hi-") or "multilingual" in VOICE.lower()
+    spoken = (ai.get("tts_script") if use_devanagari else None) or ai["script"]
+    make_voice(spoken, "voice.mp3")
 
     credit_line = f"Photo: {news['source']}"
     video_path = None
