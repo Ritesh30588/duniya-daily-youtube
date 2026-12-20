@@ -182,38 +182,59 @@ Return ONLY valid JSON (no markdown, no code fences):
   "video_keywords": "2-4 English words for generic stock footage matching this story"
 }}
 """
-    payload = {
-        "model": "openai/gpt-oss-20b",
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.7,
-        "response_format": {"type": "json_object"},
-    }
+    models = [
+        {"model": "openai/gpt-oss-20b", "max_completion_tokens": 2048, "reasoning_effort": "low"},
+        {"model": "llama-3.3-70b-versatile", "max_tokens": 1024},
+        {"model": "llama-3.1-8b-instant", "max_tokens": 1024},
+    ]
 
-    r = requests.post(
-        "https://api.groq.com/openai/v1/chat/completions",
-        headers=headers,
-        json=payload,
-        timeout=60,
-    )
+    last_err = ""
+    for base_cfg in models:
+        cfg = dict(base_cfg)
+        model = cfg.pop("model")
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.7,
+            "response_format": {"type": "json_object"},
+            **cfg,
+        }
+        r = requests.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            headers=headers,
+            json=payload,
+            timeout=90,
+        )
+        if not r.ok:
+            print(f"GROQ STATUS ({model}): {r.status_code}")
+            print(f"GROQ ERROR ({model}): {r.text[:500]}")
+            last_err = f"{model}: {r.status_code}"
+            continue
 
-    if not r.ok:
-        print("GROQ STATUS:", r.status_code)
-        print("GROQ ERROR:", r.text)
-        raise Exception("Groq API request failed")
+        content = r.json()["choices"][0]["message"]["content"] or ""
+        content = content.replace("```json", "").replace("```", "").strip()
+        start = content.find("{")
+        end = content.rfind("}") + 1
+        if start < 0 or end <= start:
+            print(f"GROQ EMPTY/INVALID JSON ({model})")
+            last_err = f"{model}: invalid json"
+            continue
+        try:
+            data = json.loads(content[start:end])
+        except Exception as ex:
+            print(f"GROQ JSON PARSE ERROR ({model}): {ex}")
+            last_err = f"{model}: json parse"
+            continue
 
-    content = r.json()["choices"][0]["message"]["content"]
-    content = content.replace("```json", "").replace("```", "").strip()
+        print(f"[groq] model used: {model}")
+        data.setdefault("script", f"{news['title']}. Subscribe to Duniya Daily for daily news.")
+        data.setdefault("headline", news["title"][:55])
+        data.setdefault("caption", news["summary"][:200])
+        data.setdefault("hashtags", "#Shorts #TechNews #AINews #IndiaNews #DuniyaDaily")
+        data.setdefault("video_keywords", "news")
+        return data
 
-    start = content.find("{")
-    end = content.rfind("}") + 1
-    data = json.loads(content[start:end])
-
-    data.setdefault("script", f"{news['title']}. Subscribe to Duniya Daily for daily news.")
-    data.setdefault("headline", news["title"][:55])
-    data.setdefault("caption", news["summary"][:200])
-    data.setdefault("hashtags", "#Shorts #TechNews #AINews #IndiaNews #DuniyaDaily")
-    data.setdefault("video_keywords", "news")
-    return data
+    raise Exception(f"Groq API request failed on all models ({last_err})")
 
 
 # ---------------- 4. EDGE-TTS VOICE ----------------
