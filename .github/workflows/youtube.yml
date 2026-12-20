@@ -5,7 +5,16 @@ on:
     # Times are in UTC. IST = UTC + 5:30
     - cron: '30 2,5,8,11 * * *'   # 8:00 AM, 11:00 AM, 2:00 PM, 5:00 PM IST
     - cron: '0 16 * * *'          # 9:30 PM IST (Reel slot)
-  workflow_dispatch:              # manual trigger for testing
+  workflow_dispatch:              # manual trigger for testing / one-off story
+    inputs:
+      story_url:
+        description: "Optional: specific article URL to build the Short from"
+        required: false
+        default: ""
+      story_source:
+        description: "Optional: credit name for the story (e.g. BBC)"
+        required: false
+        default: ""
 
 jobs:
   post-short:
@@ -33,4 +42,8 @@ jobs:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          STORY_URL: ${{ inputs.story_url }}
+          STORY_SOURCE: ${{ inputs.story_source }}
         run: python automate_youtube.py
