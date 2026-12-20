@@ -9,6 +9,7 @@ Optional:
   STORY_CATEGORY - category badge for STORY_URL (e.g. world, tech, ai, india, markets)
   YT_PRIVACY     - public (default) / unlisted / private
   VOICE, VOICE_RATE, VOICE_PITCH - Edge-TTS voice tuning
+  DRY_RUN        - 1/true: build voice + video but do NOT upload to YouTube
   SET_PRIVATE_VIDEO_ID - just make this existing video private, then exit
 
 No face. No personal voice. Fully automated.
@@ -56,8 +57,9 @@ FALLBACK_FEEDS = [
 ]
 
 VOICE = (os.getenv("VOICE") or "hi-IN-MadhurNeural").strip()  # Free Edge-TTS Hindi male voice
-VOICE_RATE = (os.getenv("VOICE_RATE") or "+18%").strip()       # faster, less draggy
-VOICE_PITCH = (os.getenv("VOICE_PITCH") or "+5Hz").strip()     # slightly brighter pitch
+VOICE_RATE = (os.getenv("VOICE_RATE") or "+6%").strip()        # natural talking speed (+18% sounded rushed/robotic)
+VOICE_PITCH = (os.getenv("VOICE_PITCH") or "-2Hz").strip()     # slightly deeper = warmer, more human
+DRY_RUN = (os.getenv("DRY_RUN") or "").strip().lower() in ("1", "true", "yes", "on")
 FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 
 W, H = 1080, 1920  # Vertical Shorts size
@@ -239,6 +241,22 @@ def fetch_news():
 
 
 # ---------------- 3. GROQ: SCRIPT + HEADLINE ----------------
+# Labels the model sometimes leaves in the script ("First 3 seconds:", "बीच:") would be read aloud.
+_LABEL = re.compile(
+    r"(?i)(?:^|(?<=[\s.!?।\"'”’]))(?:"
+    r"(?:first|last|next|final)\s+\d+\s*(?:-\s*\d+\s*)?(?:sec(?:ond)?s?|s)|hook|intro|middle|body|ending|outro|cta|call to action|voice\s*over|script"
+    r"|पहले\s*\d*\s*सेकंड(?:्स)?|आखिरी\s*\d*\s*सेकंड(?:्स)?|अंतिम\s*\d*\s*सेकंड(?:्स)?|बीच|हुक|सीटीए|मिडिल"
+    r")\s*(?:\([^)]*\))?\s*[:：\-–]\s*"
+)
+
+
+def _clean_spoken(text):
+    text = _LABEL.sub(" ", text or "")
+    text = re.sub(r"[\"“”‘’*_#\[\]]", "", text)
+    text = re.sub(r"(?<!\w)'|'(?!\w)", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def groq_generate(news):
     headers = {
         "Authorization": f"Bearer {GROQ_API_KEY}",
@@ -263,10 +281,12 @@ Requirements:
 - Do NOT invent facts. Do NOT force an India angle unless the article itself mentions India or it is clearly relevant.
 - Last 4 seconds: CTA to subscribe "Duniya Daily".
 - Total words: max 105. Short, punchy sentences.
+- Write it exactly as it will be spoken, like a friendly anchor talking to a friend. NO section labels (no "Hook:", "First 3 seconds:", "Middle:", "CTA:"), no quotes, no stage directions.
 
 Return ONLY valid JSON (no markdown, no code fences):
 {{
   "script": "full voiceover script here",
+  "tts_script": "the SAME script, word for word, written in Devanagari (Hindi script) so a Hindi voice reads it naturally. Write English words phonetically in Devanagari (e.g. Apple -> ऐपल, launch -> लॉन्च). Use commas and full stops (।) where a person would naturally pause. Keep numbers as digits.",
   "headline": "short punchy English headline, max 55 chars, correct spelling, wrap the 1-2 key words or numbers in square brackets like [this]",
   "caption": "2-3 line YouTube description in Hinglish",
   "hashtags": "#Shorts #News #WorldNews #IndiaNews #DuniyaDaily",
@@ -323,20 +343,111 @@ Return ONLY valid JSON (no markdown, no code fences):
         data.setdefault("caption", news["summary"][:200])
         data.setdefault("hashtags", "#Shorts #TechNews #AINews #IndiaNews #DuniyaDaily")
         data.setdefault("video_keywords", "news")
+        data["script"] = _clean_spoken(data["script"])
+        tts = _clean_spoken(data.get("tts_script") or "")
+        if not re.search(r"[\u0900-\u097F]", tts):
+            tts = data["script"]  # model skipped Devanagari: read the Roman script instead
+        data["tts_script"] = tts
         return data
 
     raise Exception(f"Groq API request failed on all models ({last_err})")
 
 
 # ---------------- 4. EDGE-TTS VOICE ----------------
-async def _tts(script, path):
-    communicate = edge_tts.Communicate(script, VOICE, rate=VOICE_RATE, pitch=VOICE_PITCH)
+# One long TTS call reads everything in the same flat tone, which is what sounds robotic.
+# Instead: speak sentence by sentence (hook a bit livelier, sign-off a bit calmer),
+# put short human-like breaths between sentences, then warm + level the audio with FFmpeg.
+def _num(value, unit):
+    m = re.match(r"^\s*([+-]?\d+(?:\.\d+)?)\s*" + unit + r"\s*$", value or "", re.I)
+    return float(m.group(1)) if m else 0.0
+
+
+def _fmt(n, unit):
+    n = int(round(n))
+    return f"{'+' if n >= 0 else '-'}{abs(n)}{unit}"
+
+
+def _split_sentences(text):
+    text = re.sub(r"\s+", " ", text or "").strip()
+    parts = re.split(r"(?<=[.!?।])\s+", text)
+    out = []
+    for p in parts:
+        p = p.strip()
+        if not p:
+            continue
+        if out and len(p) < 18:  # glue tiny fragments to the previous sentence
+            out[-1] = f"{out[-1]} {p}"
+        else:
+            out.append(p)
+    return out or [text]
+
+
+async def _tts_one(text, path, rate, pitch):
+    communicate = edge_tts.Communicate(text, VOICE, rate=rate, pitch=pitch)
     await communicate.save(path)
 
 
+def _silence(path, seconds):
+    subprocess.run([
+        "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono",
+        "-t", f"{seconds:.2f}", "-c:a", "libmp3lame", "-b:a", "48k", path,
+    ], check=True)
+
+
+# Warm, broadcast-style polish: cut rumble, a little body + presence, soften harsh "s",
+# gentle compression, then loudness-normalise for Shorts (-14 LUFS).
+VOICE_FILTER = (
+    "highpass=f=70,"
+    "equalizer=f=200:t=q:w=1:g=2.5,"
+    "equalizer=f=3200:t=q:w=1.2:g=1.5,"
+    "equalizer=f=7500:t=q:w=2:g=-2,"
+    "acompressor=threshold=-20dB:ratio=2.5:attack=15:release=200:makeup=2,"
+    "loudnorm=I=-14:TP=-1.5:LRA=9"
+)
+
+
 def make_voice(script, path="voice.mp3"):
-    print(f"[tts] voice={VOICE} rate={VOICE_RATE} pitch={VOICE_PITCH}")
-    asyncio.run(_tts(script, path))
+    base_rate = _num(VOICE_RATE, "%")
+    base_pitch = _num(VOICE_PITCH, "Hz")
+    sentences = _split_sentences(script)
+    print(f"[tts] voice={VOICE} rate={VOICE_RATE} pitch={VOICE_PITCH} sentences={len(sentences)}")
+    pieces = []
+    try:
+        last = len(sentences) - 1
+        for i, sent in enumerate(sentences):
+            if i == 0:                   # hook: a touch more energy
+                r, p = base_rate + 4, base_pitch + 2
+            elif i == last and last > 0:  # sign-off / CTA: calmer, friendlier
+                r, p = base_rate - 3, base_pitch - 1
+            else:                        # tiny natural variation, like a real speaker
+                r, p = base_rate + random.choice([-2, 0, 1, 2]), base_pitch + random.choice([-1, 0, 1])
+            seg = f"tts_{i:02d}.mp3"
+            asyncio.run(_tts_one(sent, seg, _fmt(r, "%"), _fmt(p, "Hz")))
+            pieces.append(seg)
+            if i < last:
+                gap = f"gap_{i:02d}.mp3"
+                _silence(gap, 0.38 if i == 0 else random.uniform(0.20, 0.30))
+                pieces.append(gap)
+        with open("tts_list.txt", "w") as f:
+            for seg in pieces:
+                f.write(f"file '{seg}'\n")
+        raw = "voice_raw.wav"
+        subprocess.run([
+            "ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", "tts_list.txt",
+            "-ar", "24000", "-ac", "1", raw,
+        ], check=True)
+    except Exception as ex:
+        print(f"[tts] sentence mode failed ({ex}); falling back to one-shot TTS")
+        raw = "voice_raw.mp3"
+        asyncio.run(_tts_one(re.sub(r"\s+", " ", script).strip(), raw, VOICE_RATE, VOICE_PITCH))
+    try:
+        subprocess.run([
+            "ffmpeg", "-y", "-v", "error", "-i", raw, "-af", VOICE_FILTER,
+            "-ar", "44100", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "128k", path,
+        ], check=True)
+    except Exception as ex:
+        print(f"[tts] audio polish failed ({ex}); using unprocessed voice")
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", raw, "-c:a", "libmp3lame", path], check=True)
     return path
 
 
@@ -1058,7 +1169,7 @@ def main():
     print(f"✍️  Headline: {ai['headline']}")
 
     print("🎙️  Generating voiceover...")
-    make_voice(ai["script"], "voice.mp3")
+    make_voice(ai.get("tts_script") or ai["script"], "voice.mp3")
 
     credit_line = f"Photo: {news['source']}"
     video_path = None
@@ -1115,6 +1226,12 @@ def main():
         create_title_card(ai["headline"], img_bytes, "bg.jpg", source=news["source"], category=category)
         print("🎬 Rendering video...")
         make_video("bg.jpg", "voice.mp3", "short.mp4")
+
+    if DRY_RUN:
+        print(f"[dry-run] script (Roman): {ai['script']}")
+        print(f"[dry-run] script (spoken): {ai.get('tts_script')}")
+        print(f"[dry-run] voice.mp3 {media_duration('voice.mp3'):.1f}s, short.mp4 ready. Skipping YouTube upload.")
+        return
 
     print("🔑 Getting YouTube access token...")
     token = get_youtube_access_token()

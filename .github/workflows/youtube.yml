@@ -38,13 +38,18 @@ on:
         required: false
         default: "hi-IN-MadhurNeural"
       voice_rate:
-        description: "Voice speed (e.g. +18%, +25%, +10%)"
+        description: "Voice speed (e.g. +6% natural, +12% faster, +0% slower)"
         required: false
-        default: "+18%"
+        default: "+6%"
       voice_pitch:
-        description: "Voice pitch (e.g. +5Hz, +10Hz, +0Hz)"
+        description: "Voice pitch (e.g. -2Hz warmer, +0Hz neutral, +4Hz brighter)"
         required: false
-        default: "+5Hz"
+        default: "-2Hz"
+      dry_run:
+        description: "Dry run: build voice + video and attach them to the run, but do NOT upload to YouTube"
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   post-short:
@@ -81,4 +86,15 @@ jobs:
           VOICE: ${{ inputs.voice }}
           VOICE_RATE: ${{ inputs.voice_rate }}
           VOICE_PITCH: ${{ inputs.voice_pitch }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: python automate_youtube.py
+
+      - name: Upload dry-run preview (voice + video)
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dry-run-preview
+          path: |
+            voice.mp3
+            short.mp4
+          if-no-files-found: warn
